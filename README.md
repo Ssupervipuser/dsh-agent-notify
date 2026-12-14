@@ -11,13 +11,13 @@ A DeepSeek Harness (dsh) plugin that raises **real Windows notifications** — W
 | --- | --- | --- |
 | 任务跑完 | `agent/status` 从 `running` 回到 `idle`（期间有 `turn/end`） | 任务完成 / 任务出错 / 任务被拦截 …（按结束原因） |
 | 需要授权 | 会话事件 `approval/asked`（工具调用被权限确认卡住） | 需要你的授权 |
-| 需要你选择 | 会话事件 `tool/call` 且工具为 `ask_user_question` | 需要你的选择 |
+| 需要你选择 | 会话事件 `tool/call`，或并行/嵌套 PTC 派发的 `tool/ptc-dispatch-start`，且工具为 `ask_user_question` | 需要你的选择 |
 
 | Moment | Hook | Notification |
 | --- | --- | --- |
 | Run finished | `agent/status` goes `running` → `idle` after a closed turn | per-reason headline: completed / error / blocked / interrupted / … |
 | Waiting for approval | `approval/asked` session event | 需要你的授权 |
-| Waiting for a choice | `tool/call` where the tool is `ask_user_question` | 需要你的选择 |
+| Waiting for a choice | `tool/call`, or `tool/ptc-dispatch-start` for a parallel/nested PTC dispatch, where the tool is `ask_user_question` | 需要你的选择 |
 
 子会话（subagent）全部跳过，所以 agent team / 子代理不会刷屏；同一会话同类等待通知默认 20 秒冷却，重试不会连发。
 
@@ -29,8 +29,8 @@ Subagent sessions are skipped entirely, so a team of delegates never spams the d
 
 - **主通道（Main path）**：`lib/notify.ps1` 调 WinRT `ToastNotificationManager` 发送真正的系统通知。 / sends a genuine WinRT toast via `ToastNotificationManager`.
 - **身份（名称 / 图标 / 点击）Identity (name / icon / click target)**：toast 只有在其 AppUserModelID 被**开始菜单快捷方式注册**过时，Windows 才会显示应用名称、图标和点击目标。所以插件不写死 AUMID，而是从应用自己的开始菜单快捷方式读取（本机为 `electron.app.DeepSeek Harness`），并且**只向已注册的 AUMID 发送**——写死一个未注册的 id 虽然不会报错，但会退化成“标题显示原始 id、没有图标、点了没反应”。 / Windows only attributes a toast (app name, icon, click target) when its AppUserModelID is registered by a Start Menu shortcut. The id is therefore discovered from the app's own shortcut and only registered ids are sent to; an unregistered id does not fail, it silently degrades into a banner titled with the raw id, no icon, and a dead click.
-- **点击行为（Click）**：不设 `launch` 属性时，点击由该 AUMID 的快捷方式激活；应用有单实例锁，于是等于把已打开的窗口带到前台，而不是再开一个。 / without a `launch` override the click activates the AUMID's shortcut, and the app's single-instance lock turns that into a focus of the existing window instead of a second copy.
-- **兜底（Fallback）**：系统没有 Toast API 或找不到已注册 AUMID 时，用 `lib/card.ps1` 画一张原生置顶卡片（不是网页弹窗）。 / a bundled native card, never a browser popup.
+- **点击行为（Click）**：`launch` 为空时优先用应用自己的 `dsh://open` 协议回到前台（本机 DSH 只处理 `dsh://open` / `dsh://open/`，没有会话级深链）。**协议点击必须同时带 `launch` 和 `activationType="protocol"`**——只写 `launch` 时 Windows 走前台激活，非打包应用收不到，点了没反应。非 URI 的显式 `launch` 是应用自定义参数串，保持默认前台激活、不加该属性；显式配置的 `launch` 始终优先。协议命令必须严格指向 `DeepSeek Harness.exe` 才用，否则退回“由 AUMID 的快捷方式激活”。 / a protocol click needs **both** `launch` and `activationType="protocol"`; `launch` alone goes through foreground activation, which an unpackaged app never receives, so the click does nothing. A non-URI explicit `launch` is an app-defined argument string and keeps the default foreground activation. The handler must be exactly `DeepSeek Harness.exe`, otherwise the AUMID shortcut activation is the fallback.
+- **兜底（Fallback）**：系统没有 Toast API 或找不到已注册 AUMID 时，用 `lib/card.ps1` 画一张原生置顶卡片（不是网页弹窗）；点击卡片正文同样会通过 `dsh://open` 把 DSH 带回前台。卡片只接受 `dsh://` 协议 URI，**不会把 `launch` 当可执行路径启动**。 / a bundled native card, never a browser popup; clicking its body brings the app forward through the same `dsh://open` path. The card only accepts a `dsh://` protocol URI and never starts a `launch` value as an executable.
 - **中文不乱码（CJK safety）**：文案通过 UTF-8 JSON 任务单文件传给 PowerShell，不走命令行码页。 / the payload travels through a UTF-8 JSON file, never the console codepage.
 
 ![需要选择通知](docs/toast-waiting.png)
@@ -73,7 +73,7 @@ node dsh-agent-notify/test/install.mjs
 | `duration` | `long` | Toast 停留时长：`long`（≈25 秒）/ `short`（≈5 秒） |
 | `silent` | `false` | 静音（`silent="true"`） |
 | `appId` | `''` | 显式指定 AppUserModelID；空 = 自动读取已注册的 AUMID（推荐留空） |
-| `launch` | `''` | toast 的 `launch` 参数；空 = 点击激活应用快捷方式（推荐留空） |
+| `launch` | `''` | toast 的 `launch` 参数；空 = 自动用应用自己的 `dsh://open` 协议回到前台（自动附带 `activationType="protocol"`；协议不可用时退回快捷方式激活）。填 `dsh://...` 会同样按协议激活；填其它字符串则原样作为应用自定义参数 |
 | `fallbackCard` | `true` | Toast 不可用时是否画兜底卡片 |
 | `cardSeconds` | `8` | 兜底卡片停留秒数 |
 | `skipWhenForeground` | `false` | 当前窗口标题已包含该会话时跳过通知 |
@@ -127,10 +127,11 @@ DSH 宿主按 URL 缓存 ESM 模块，直接改入口文件不会生效。所以
 
 - **通知没出现**：确认 Windows 设置 → 系统 → 通知里 “DeepSeek Harness” 是开启的，且没开专注/勿扰；勿扰时横幅不弹，但会进通知中心。
 - **通知显示成网址/原始 id、没有图标、点击没反应**：这是 AUMID 未被识别。日志 `registered AUMIDs:` 一行会列出脚本发现的已注册 id；若为空，说明开始菜单里没有带 AppUserModelID 的快捷方式（重装桌面应用可恢复）。
-- **同一条通知弹两次**：配置重载或 HMR 重新激活时，旧版本会重复注册监听器。0.2.1 起改为幂等注册（再次 `apply()` 先销毁旧监听器）；若仍复现，检查日志里 `plugin activated ... listeners=N` 的 N 是否始终为 2。
+- **同一条通知弹两次**：两个已知来源都已修复。①配置重载/HMR 会重建插件 context，旧版只按 context 对象做幂等判断，换新 context 后旧监听器仍在跑，一次结束就按存活份数各弹一条——现改为跨 context 跟踪存活注册，新激活先销毁所有旧监听器（`test/reload-duplicate.mjs`）。②0.2.1 的发送循环在 `Show` 成功后又读 `ToastNotifier.Setting`，读取失败被当成“该 AUMID 被拒”，于是换下一个 id 再弹一次——现改为首个成功即停止，诊断性读写失败不影响发送（`test/notify-ps.ps1`）。若仍复现，看日志里 `plugin activated ... listeners=N` 的 N 是否始终为 2。
+- **点击通知没反应**：日志里的 `launch default -> ...` 一行会说明本次用的点击目标。协议激活要求 toast 同时带 `launch` 与 `activationType="protocol"`（0.2.1 只写了 `launch`，所以点了没反应，现已修复）。若显示 `shortcut activation`，说明本机没有可用的 `dsh` 协议注册，此时点击依赖开始菜单快捷方式，快捷方式缺失或目标被改过就点不动。
+- **本地验证**：`node test/manual-test.mjs` 用假 ctx 回放一次 run + 授权 + 提问，会真的弹出三条通知（并自检文案/冷却逻辑）；`test/notify-ps.ps1` 则完全不弹通知地验证发送循环、AUMID 选择与点击目标。
 - **Toast 被拒**：日志出现 `toast rejected appId=...` 时会走卡片兜底，可用配置 `appId` 指定其他已注册 AUMID。
 - **子会话不通知**：故意设计。
-- **本地验证**：`node test/manual-test.mjs` 用假 ctx 回放一次 run + 授权 + 提问，会真的弹出三条通知（并自检文案/冷却逻辑）。
 
 ## 设计说明 / Notes on the install script
 
@@ -155,7 +156,11 @@ DSH 宿主按 URL 缓存 ESM 模块，直接改入口文件不会生效。所以
 | `test/hardlink-safety.mjs` | 回归测试：在沙盒里复现 pnpm 硬链接布局 + junction 布局，断言安装不会破坏源码、且会拒绝目录重解析点 |
 | `test/hot-reload-probe.mjs` | 切换插件行开关，验证配置重载 |
 | `test/double-notify.mjs` | 回归测试：重复 `apply()` 不得叠加监听器，一次运行只发一条通知 |
-| `test/click-focus.ps1` | 端到端验证：最小化窗口 → 发通知 → 真实点击横幅 → 断言窗口恢复并聚焦 |
+| `test/ptc-question-notify.mjs` | 回归测试：普通 `tool/call` 与并行 `tool/ptc-dispatch-start` 两条提问路径都通知，一次真实提问只通知一次、结束后不补发 |
+| `test/reload-duplicate.mjs` | 回归测试：重载重建 context 后旧监听器必须被销毁，一次运行只发一条通知 |
+| `test/click-focus.ps1` | 端到端验证：最小化窗口 → 发通知 → 真实点击横幅 → 断言窗口恢复并聚焦（会真的弹一条通知） |
+| `test/notify-ps.ps1` | 隔离回归测试：发送循环首个成功即停、AUMID 选择、点击目标解析、卡片点击契约；不弹任何通知、不点桌面 |
+| `test/toast-activation.ps1` | 隔离测试（pwsh 7）：用模拟 XML 断言默认 `dsh://open` 同时带 `launch` 与 `activationType="protocol"`、普通 `launch` 不被强加属性、协议校验严格匹配 `DeepSeek Harness.exe`；不弹通知、不碰真实日志 |
 | `test/parse-check.ps1` | 只做语法解析、不执行，用于校验 PowerShell 脚本 |
 | `docs/capture-crop.ps1` | 只截取横幅区域，保证文档截图不含桌面与窗口标题 |
 | `docs/toast-run-finished.png` | 实测截图：任务完成通知 |

@@ -15,7 +15,11 @@ param(
   [string]$Accent = '',
   [switch]$NoSound,
   [string]$SkipIfForegroundTitle = '',
-  [string]$DebugLog = ''
+  [string]$DebugLog = '',
+  # Clicking the card body brings the DeepSeek Harness window forward, like the
+  # toast does. Only a `dsh://` protocol URI is honoured; any other value is
+  # ignored rather than started, so this can never launch an arbitrary program.
+  [string]$Launch = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,6 +94,30 @@ public static class DshNotifyNative
 function Write-DebugLog([string]$text) {
   if ($DebugLog -eq '') { return }
   try { Add-Content -Path $DebugLog -Value ("{0:o} {1}" -f (Get-Date), $text) -Encoding UTF8 } catch { }
+}
+
+<#
+  Whether the app's own `dsh` protocol handler is registered AND still points at
+  the DeepSeek Harness executable.
+
+  The file name must match exactly: a loose `-match 'DeepSeek'` would accept
+  C:\tools\DeepSeekMiner.exe, so a stale or hijacked registration could start an
+  unrelated program.
+#>
+function Test-DshProtocolHandler {
+  try {
+    $key = 'HKCU:\Software\Classes\dsh\shell\open\command'
+    if (-not (Test-Path -LiteralPath $key)) { return $false }
+    $command = [string](Get-ItemProperty -Path $key -ErrorAction Stop).'(default)'
+    $exe = ''
+    if ($command -match '^\s*"([^"]+)"') { $exe = $Matches[1] }
+    elseif ($command -match '^\s*(\S+)') { $exe = $Matches[1] }
+    if ($exe -eq '' -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $false }
+    $leaf = [System.IO.Path]::GetFileNameWithoutExtension($exe)
+    return [string]::Equals($leaf, 'DeepSeek Harness', [System.StringComparison]::OrdinalIgnoreCase)
+  } catch {
+    return $false
+  }
 }
 
 try {
@@ -245,6 +273,37 @@ try {
   $window.Add_SizeChanged({ & $positionCard })
 
   $window.Add_MouseLeftButtonUp({ try { $window.Close() } catch { } })
+
+  # A click on the body also brings the app forward, mirroring the toast.
+  #
+  # Only a protocol URI is ever handed to the shell, and only when the `dsh`
+  # handler it names still points at the DeepSeek Harness executable. A `Launch`
+  # value is NEVER treated as an executable path: `Start-Process -FilePath` would
+  # happily start anything it names, so an arbitrary payload/config string could
+  # launch an unrelated program. The card resolves its own target instead of
+  # trusting whatever was passed in.
+  $window.Add_MouseLeftButtonUp({
+    try {
+      $target = ''
+      $candidate = $Launch
+      if ($candidate -match '^([A-Za-z][A-Za-z0-9+.-]*)://' -and $Matches[1] -ieq 'dsh') {
+        $target = $candidate
+      } elseif ($candidate -ne '') {
+        Write-DebugLog ("activate ignored non-protocol launch: {0}" -f $candidate)
+      }
+      if ($target -eq '' -and (Test-DshProtocolHandler)) {
+        $target = 'dsh://open'
+      }
+      if ($target -ne '') {
+        Start-Process -FilePath $target -ErrorAction SilentlyContinue
+        Write-DebugLog ("activate -> {0}" -f $target)
+      } else {
+        Write-DebugLog 'activate skipped: no usable dsh protocol'
+      }
+    } catch {
+      Write-DebugLog ("activate failed: {0}" -f $_.Exception.Message)
+    }
+  })
 
   if (-not $NoSound) {
     try { [System.Media.SystemSounds]::Asterisk.Play() } catch { }
